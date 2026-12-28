@@ -1,0 +1,142 @@
+diff --git a/engine/metal/CMakeLists.txt b/engine/metal/CMakeLists.txt
+index 51711bc..1edcdad 100644
+--- a/engine/metal/CMakeLists.txt
++++ b/engine/metal/CMakeLists.txt
+@@ -283,4 +283,8 @@ target_compile_definitions(strata_metal_kernels PRIVATE
+   STRATA_METAL_DATA_DEFAULT="${STRATA_ROOT}/../terminal/data")
+ target_link_libraries(strata_metal_kernels PUBLIC strata_metal_host mtl_rt)
++set(MOE_FORECAST_DIR "" CACHE PATH "Path to moe-expert-forecast/macos")
++if(MOE_FORECAST_DIR)
++  include("${MOE_FORECAST_DIR}/strata/Forecast.cmake")
++endif()
+ option(STRATA_METAL_DEV_TOOLS "Debug aids in the Metal window (tools/NANSCAN.md); never in a release build" OFF)
+ if(STRATA_METAL_DEV_TOOLS)
+diff --git a/engine/metal/src/engine/stream.cpp b/engine/metal/src/engine/stream.cpp
+index 19260cd..8a4479d 100644
+--- a/engine/metal/src/engine/stream.cpp
++++ b/engine/metal/src/engine/stream.cpp
+@@ -320,5 +320,5 @@ void ExpertStream::lru_front(int s) {
+ }
+
+-int ExpertStream::victim(int ci) {
++int ExpertStream::victim(int ci, bool demand) {
+     Cls& k = cls_[(size_t) ci];
+     // Not evictable: a slot with a read queued or running (state != 0, its bytes are being written), and a slot the
+@@ -326,4 +326,21 @@ int ExpertStream::victim(int ci) {
+     for (int s = k.tail; s >= 0; s = slots_[(size_t) s].prev)
+         if (slots_[(size_t) s].state.load() == 0 && slots_[(size_t) s].pin + (uint64_t) fence_lag_ < stamp_.load(std::memory_order_relaxed)) {
++#ifdef MF_STRATA_ADAPTER
++            const float* scores = demand ? forecast.priorities() : nullptr;
++            if (scores) {
++                // Preserve this size class, the GPU fence, the live LRU membership
++                // (shed slots may have no backing memory), and all queued I/O.
++                const auto stamp = stamp_.load(std::memory_order_relaxed);
++                const int pick = mf::choose(s-k.base, k.n, forecast_cursor_, scores, [&](int local) {
++                    const int index = k.base+local;
++                    const Slot& q = slots_[(size_t) index];
++                    if ((q.prev < 0 && q.next < 0 && k.head != index) || retired_[(size_t) index] ||
++                        q.state.load() != 0 || q.pin + (uint64_t) fence_lag_ >= stamp) return -2;
++                    return q.layer < 0 ? -1 : q.layer * NE + q.e;
++                });
++                if (k.base + pick != s) forecast.noteChange();
++                s = k.base + pick;
++            }
++#endif
+             Slot& x = slots_[(size_t) s];
+             if (x.layer >= 0) {
+@@ -984,4 +1001,7 @@ bool ExpertStream::pending(int l, int e) const {
+
+ void ExpertStream::begin_layer(int l, int T, int topk, const int32_t* ids, const float* pred, const float* pred2) {
++#ifdef MF_STRATA_ADAPTER
++    forecast.route(l, T, topk, ids);
++#endif
+     const double t0 = now_ms();
+     const bool prompt = T > 8;   // a prompt chunk (the GEMM path): nearly every expert of the layer is used
+@@ -1055,5 +1075,5 @@ void ExpertStream::begin_layer(int l, int T, int topk, const int32_t* ids, const
+             ++(prompt ? p_misses_ : misses_);
+             if (!prompt) m_bytes_ += expert_bytes(l);
+-            s = victim(lay_[(size_t) l].cls);
++            s = victim(lay_[(size_t) l].cls, !prompt);
+             if (s < 0) {   // every slot of the class is pinned or a read still in flight: wait for a read to finish
+                            // (an older layer's read-ahead) instead of exiting
+@@ -1061,5 +1081,5 @@ void ExpertStream::begin_layer(int l, int T, int topk, const int32_t* ids, const
+                 while (s < 0 && !stop_ && now_ms() - t0 < 10000.0) {
+                     done_cv_.wait_for(g, std::chrono::milliseconds(20));
+-                    s = victim(lay_[(size_t) l].cls);
++                    s = victim(lay_[(size_t) l].cls, !prompt);
+                 }
+             }
+@@ -1917,4 +1937,7 @@ bool ExpertStream::save_profile(const std::string& path, bool replace) {
+
+ void ExpertStream::report(FILE* f) const {
++#ifdef MF_STRATA_ADAPTER
++    forecast.report(f);
++#endif
+     if (!ready()) return;
+     if (p_chunks_)
+diff --git a/engine/metal/src/engine/stream.h b/engine/metal/src/engine/stream.h
+index 2b390ee..b5b0c18 100644
+--- a/engine/metal/src/engine/stream.h
++++ b/engine/metal/src/engine/stream.h
+@@ -26,4 +26,7 @@
+ #include "gguf_lite.h"
+ #include "mtl_rt.h"
++#ifdef MF_STRATA_ADAPTER
++#include "StreamForecast.hpp"
++#endif
+
+ #include <functional>
+@@ -57,4 +60,7 @@ public:
+     int n_layers() const { return nl_; }         // expert ordinals, not blocks
+     int n_experts() const { return ne_; }
++#ifdef MF_STRATA_ADAPTER
++    mf::StreamForecast forecast;
++#endif
+     // pread `len` bytes at file offset `off` (F_NOCACHE)
+     bool read(void* dst, uint64_t len, uint64_t off) const;
+@@ -201,5 +207,8 @@ private:
+     void lru_back(int s);
+     int cls_of(int s) const;
+-    int victim(int cls);
++    int victim(int cls, bool demand = false);
++#ifdef MF_STRATA_ADAPTER
++    unsigned forecast_cursor_ = 0;
++#endif
+     void read_part(int slot, int l, int e, int part);
+     void cancel_slot(int s);
+diff --git a/engine/metal/src/engine/window.cpp b/engine/metal/src/engine/window.cpp
+index 7c0befe..d20dedb 100644
+--- a/engine/metal/src/engine/window.cpp
++++ b/engine/metal/src/engine/window.cpp
+@@ -1237,4 +1237,7 @@ bool Window::init(const strata::core::ModelGeometry& g, strata::core::SessionSta
+             for (int l = 0; l < G_NL; ++l) pfx[(size_t) l] = "blk." + std::to_string(l) + ".";
+             if (!st_->open(f_, pfx, err)) return false;
++#ifdef MF_STRATA_ADAPTER
++            st_->forecast.configure(f_.path, st_->n_layers(), st_->n_experts(), N, TOPK);
++#endif
+         }
+     } else {
+@@ -2827,4 +2830,7 @@ bool Window::run(int Tn, const int32_t* tokens, int64_t pos0, bool head, int32_t
+     if (pos0 < 0 || pos0 >= max_cells_ - Tn - 1) { err = "metal window: the window runs past the context"; return false; }
+     loop_flags(tokens, Tn, pos0);   // (the dual-coda loop: the rows' after-</think> flags; nothing otherwise)
++#ifdef MF_STRATA_ADAPTER
++    if (st_) st_->forecast.begin(pos0, Tn, head && !rows_ && !looped() && !rot_);
++#endif
+     const double t0 = now_ms();
+     // ---- the embeddings (CPU dequant of the token rows straight into the shared buffer), broadcast to the streams
+@@ -3708,4 +3714,7 @@ void Window::print_prof(bool periodic) {
+
+ bool Window::finish(int Tn, const int32_t* tokens, int64_t pos0, bool head, int32_t* out, double t0) {
++#ifdef MF_STRATA_ADAPTER
++    if (st_ && head) st_->forecast.capture(XA_.b.as<float>(), Tn);
++#endif
+     ++win_n_[Tn];
+     win_ms_[Tn] += now_ms() - t0;
+@@ -4221,4 +4230,7 @@ bool Window::commit(int n_keep, std::string& err) {
+         ss.ple_prev[1] = last_tokens_[t];
+     }
++#ifdef MF_STRATA_ADAPTER
++    if (st_) st_->forecast.commit(n_keep);
++#endif
+     return true;
+ }

@@ -59,6 +59,8 @@ def main():
     ap = argparse.ArgumentParser(description="Compare swap policies on a recorded trace.")
     ap.add_argument("--trace", default=SAMPLE)
     ap.add_argument("--model", default=MODEL)
+    ap.add_argument("--backend", choices=("numpy", "metal", "accelerate", "auto"), default="numpy",
+                    help="Native Apple Silicon backends need make -C macos lib. Auto tries Metal then Accelerate.")
     ap.add_argument("--cards", type=parse_cards, default="0-21:4162,21-48:3682",
                     help="GPU slots as first-last:slots,... (default: a 24 GB pair at 32K context)")
     ap.add_argument("--budget", type=int, default=96, help="most swaps per round")
@@ -66,12 +68,18 @@ def main():
     a = ap.parse_args()
     trace = Trace.load(a.trace)
     # the forecaster's rank input also gives the initial fill: most popular first
-    rank_log = Forecaster.load(a.model).model.tensors["rank_log"]
+    if a.backend == "numpy":
+        forecaster = Forecaster.load(a.model)
+    else:
+        from .macos import MacForecaster
+        forecaster = MacForecaster(a.model, a.backend)
+        print(f"Native forecaster: {forecaster.backend}")
+    rank_log = forecaster.model.tensors["rank_log"]
     ranking = np.argsort(rank_log, kind="stable")
     t0 = time.time()
     print(f"{trace.n_windows} windows, {len(trace.requests())} requests, {trace.n_pairs} experts, "
           f"{sum(c[2] for c in a.cards)} GPU slots\n")
-    print_table(compare(trace, lambda: Forecaster.load(a.model), a.cards, ranking, a.budget, a.warm))
+    print_table(compare(trace, lambda: forecaster, a.cards, ranking, a.budget, a.warm))
     print(f"\n({time.time() - t0:.0f} s)")
 
 

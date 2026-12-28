@@ -1,0 +1,48 @@
+MoE Forecast et Strata Metal pour Mac avec puce Apple
+
+Essai sans modèle de langage
+
+Double-clique sur Tester.command dans le dossier décompressé. Le test lance
+le prédicteur inclus sur les trois réponses enregistrées et vérifie le cache
+de Strata avec de petits blocs marqués. Il fonctionne hors ligne et n’installe
+rien. Il écrit un fichier de test temporaire dans ce dossier puis le retire.
+
+L’équivalent dans Terminal, depuis le dossier décompressé, est
+
+    ./strata-forecast --test
+
+La ligne JSON décrit la simulation de l’app avec 1 927 emplacements.
+« lru_reads » et « forecast_reads » comptent les absences du cache sans et
+avec prédiction. Les lignes suivantes vérifient les données rendues par Strata.
+Le test court démarre volontairement sans profil et peut le signaler.
+Une réduction des absences ne garantit aucun gain en jetons par seconde.
+Aucun modèle de langage complet ni aucune conversation personnelle ne sont inclus.
+
+Essai facultatif avec les poids complets
+
+Il faut déjà disposer d’un pack Strata préparé pour Qwen3.8-Flash-Next
+UD-Q6_K_XL sur Mac, de son GGUF réassemblé et du GGUF qui contient la
+table PLE. Les poids sont volumineux. Ce programme ne les télécharge pas.
+Le petit fichier forecaster.bin sert uniquement à prévoir les besoins du cache.
+
+Dans Terminal, depuis ce dossier, donne les trois chemins dans cet ordre.
+Les nombres après --tokens sont des identifiants de jetons de démonstration.
+
+    ./strata-forecast "/chemin/pack" "/chemin/unsloth-ud-q6_k_xl-metal.gguf" "/chemin/ple.gguf" --tokens "1,2,3" --max-new 8
+
+Le mode par défaut, shadow, observe sans modifier les choix de Strata.
+Le message « Mac forecast: first prediction complete » confirme le premier calcul.
+Pour activer la politique expérimentale, ajoute STRATA_MAC_FORECAST_MODE=apply
+avant la commande. Pour la désactiver complètement, utilise la valeur off.
+Le moteur affiche ses propres options avec ./strata-forecast --strata-help.
+
+Un fichier de langue ou une quantification différente exige un autre prédicteur.
+L’intégration a été vérifiée sur l’échantillon avec de petits blocs et les vrais
+lecteurs de Strata. La génération avec le modèle complet reste à valider.
+Ce paquet est compilé localement et ne porte pas de notarisation Apple.
+
+Sources et notices
+
+https://github.com/lansbe/moe-expert-forecast/tree/main/macos/strata
+Strata de Niko1221, révision 464a7bde8c67caf98a65a971fa8bc9856720941c
+Le dossier licenses contient les textes des licences et les attributions.

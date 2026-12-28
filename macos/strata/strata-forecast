@@ -1,0 +1,45 @@
+#!/bin/sh
+# Run against a user-supplied Qwen3.8-Flash-Next UD-Q6_K_XL Metal pack.
+# No download, installation, service, or modification to another Strata build.
+set -eu
+here=$(CDPATH='' cd "$(dirname "$0")" && pwd -P)
+profile="$here/metal/data/expert-profile.bin"
+model="$here/forecaster.bin"
+case "${1:-}" in
+    --test)
+        cd "$here"
+        ./moe-replay "$model" sample.trace auto 1927
+        ./forecast_stream_test "$model"
+        exec ./forecast_stream_test "$model" sample.trace "$profile"
+        ;;
+    --strata-help) exec "$here/strata" --help ;;
+    --help|-h|'')
+        echo 'Usage: ./strata-forecast --test'
+        echo '       ./strata-forecast PACK GGUF_METAL GGUF_PLE --tokens "1,2,3" --max-new 8'
+        echo '       ./strata-forecast --strata-help'
+        echo 'Modes via STRATA_MAC_FORECAST_MODE = shadow (default), off, apply.'
+        exit 0 ;;
+esac
+[ "$#" -ge 5 ] || { echo "Expected a pack, two GGUF paths and token arguments. See --help." >&2; exit 2; }
+pack=$1
+gguf=$2
+ple=$3
+shift 3
+[ -d "$pack" ] && [ -f "$pack/native_experts.txt" ] || { echo "Missing prepared Strata pack." >&2; exit 2; }
+for file in "$gguf" "$ple" "$model" "$profile"; do
+    [ -r "$file" ] && [ -f "$file" ] || { echo "Missing file: $file" >&2; exit 2; }
+done
+export STRATA_MAC_FORECAST="$model"
+export STRATA_MAC_FORECAST_MODE="${STRATA_MAC_FORECAST_MODE:-shadow}"
+case "$STRATA_MAC_FORECAST_MODE" in
+    off|shadow|apply) ;;
+    *) echo 'Invalid STRATA_MAC_FORECAST_MODE' >&2; exit 2 ;;
+esac
+export STRATA_METAL_STREAM=1
+# Match the pinned Strata Metal setup for macOS versions without MPP.
+if [ "$(sw_vers -productVersion | cut -d. -f1)" -lt 26 ]; then
+    export STRATA_METAL_PROMPT=window STRATA_METAL_PROMPT_GEMM=0 COOP_K4=0
+fi
+exec "$here/strata" --pack "$pack" --native "$gguf" --native-dense-gguf "$gguf" --ple-gguf "$ple" \
+    --expert-profile "$profile" --expert-cache 64 --prefill auto --spec 2 --suffix-draft 0 \
+    --max-context 4096 --mmap-experts "$@"

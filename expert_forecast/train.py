@@ -55,9 +55,20 @@ def group_losses(per_trace, groups, weights):
     return out
 
 
-def train(parts, rank_log, out_dir, groups=None, steps=34000, streams=128, warm=512, decide_every=4, lr=1e-3,
+def training_device(device="auto"):
+    if device != "auto":
+        return device
+    if torch.cuda.is_available():
+        return "cuda"
+    return "mps" if torch.backends.mps.is_available() else "cpu"
+
+
+def train(parts, rank_log, out_dir, groups=None, steps=34000, streams=None, warm=512, decide_every=4, lr=1e-3,
           lr_min=1e-5, warmup=1000, range_weights=(0.25, 0.25, 1.0, 1.0), alpha=0.75, floor=None, eval_every=1000,
-          val_step=16, val_chunk=500, on_host=False, device="cuda", seed=0, net=None, log=print):
+          val_step=16, val_chunk=500, on_host=False, device="auto", seed=0, net=None, log=print):
+    device = training_device(device)
+    if streams is None:
+        streams = 8 if torch.device(device).type == "mps" else 128
     torch.manual_seed(seed)
     first = parts[0][1]
     if net is None:
@@ -109,12 +120,15 @@ def main():
     ap.add_argument("--groups", default="", help="workloads for the validation score: 'code=a,b;prose=c'")
     ap.add_argument("--floor", default="", help="NAMES:SHARE, e.g. a,b:0.15")
     ap.add_argument("--steps", type=int, default=34000)
-    ap.add_argument("--streams", type=int, default=128)
+    ap.add_argument("--streams", type=int, help="parallel streams (default: 8 on Apple MPS, 128 elsewhere)")
+    ap.add_argument("--warm", type=int, default=512, help="history windows per segment (use 128 for the short sample)")
     ap.add_argument("--eval-every", type=int, default=1000)
     ap.add_argument("--on-host", action="store_true", help="keep the large tables in RAM")
-    ap.add_argument("--device", default="cuda")
+    ap.add_argument("--device", default="auto", help="auto, mps, cpu or cuda (also accepts cuda:N)")
     ap.add_argument("--seed", type=int, default=0)
     a = ap.parse_args()
+    if a.warm < 0 or a.steps < 1 or a.eval_every < 1 or (a.streams is not None and a.streams < 1):
+        ap.error("warm must be nonnegative and steps, eval-every and streams must be positive")
     parts = [parse_trace(s) for s in a.traces]
     groups = {k: v.split(",") for k, v in (g.split("=") for g in a.groups.split(";") if g)}
     floor = None
@@ -123,7 +137,7 @@ def main():
         floor = (names.split(","), float(share))
     first = parts[0][1]
     rank_log = rank_feature(read_ranking(a.profile, first.n_expert), first.n_pairs)
-    train(parts, rank_log, a.out, groups, a.steps, a.streams, floor=floor, eval_every=a.eval_every,
+    train(parts, rank_log, a.out, groups, a.steps, a.streams, warm=a.warm, floor=floor, eval_every=a.eval_every,
           on_host=a.on_host, device=a.device, seed=a.seed)
 
 

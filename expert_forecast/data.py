@@ -280,6 +280,7 @@ def validate(net, table, plan, loss_fn, step=16):
         for i in range(n):
             total, count = loss_fn(logits[i:i + 1], y[i:i + 1], valid[i:i + 1])
             sums = out[plan[i]["name"]]
-            sums[0][:] += total.double().cpu().numpy()
-            sums[1][:] += count.double().cpu().numpy()
+            # Metal has no float64 tensors. Accumulate in double on the host.
+            sums[0][:] += total.cpu().double().numpy()
+            sums[1][:] += count.cpu().double().numpy()
     return out
