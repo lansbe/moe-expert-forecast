@@ -8,11 +8,14 @@ struct Render {
         let args = CommandLine.arguments
         let session = Session()
         let resources = URL(fileURLWithPath: args[1])
+        session.running = true
+        session.hover = 0.16
         try Runner.play(session.settings, resources: resources) {
-            session.readings.append($0)
+            session.receive($0)
             return true
         }
-        guard let r = session.last, session.complete, r.total == 1395, r.lookups == 1_334_639,
+        guard let r = session.last, session.complete, !session.running, session.hover == nil,
+              r.total == 1395, r.lookups == 1_334_639,
               r.regular == 670_696, abs(r.learned - 563_079) < 2_000, session.exportCSV().split(separator: "\n").count == 89
             else { fatalError("unexpected replay data") }
         print(session.exportCSV().split(separator: "\n").last!)

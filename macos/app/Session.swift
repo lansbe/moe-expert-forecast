@@ -89,6 +89,7 @@ final class Session: ObservableObject {
         guard let resources = Bundle.main.resourceURL else { failure = "Données introuvables."; return }
         running = true
         failure = nil
+        hover = nil
         readings.removeAll(keepingCapacity: true)
         task = Task.detached(priority: .userInitiated) { [weak self] in
             do {
@@ -96,8 +97,7 @@ final class Session: ObservableObject {
                     if Task.isCancelled { return false }
                     DispatchQueue.main.async { [weak self] in
                         guard let self, self.generation == id else { return }
-                        self.readings.append(sample)
-                        if sample.windows == sample.total { self.running = false }
+                        self.receive(sample)
                     }
                     return true
                 }
@@ -109,6 +109,16 @@ final class Session: ObservableObject {
                     self.failure = "Calcul interrompu. " + reason
                 }
             }
+        }
+    }
+
+    func receive(_ sample: Reading) {
+        readings.append(sample)
+        if sample.windows == sample.total {
+            // A pointer already over the plot at launch can leave the legend
+            // on a partial reading. Always finish on the two complete totals.
+            hover = nil
+            running = false
         }
     }
 
